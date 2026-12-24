@@ -1,0 +1,295 @@
+== tickTime callers
+leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java:926:            this.tickTime();
+leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java:1048:    protected void tickTime() {
+== ServerLevel.tick
+876:     public void tick(final BooleanSupplier haveTime) {
+877:         ProfilerFiller profiler = Profiler.get();
+878:         this.handlingTick = true;
+879:         this.environmentAttributes().invalidateTickCache();
+880:         TickRateManager tickRateManager = this.tickRateManager();
+881:         boolean runs = tickRateManager.runsNormally();
+882:         if (runs) {
+883:             profiler.push("world border");
+884:             this.getWorldBorder().tick();
+885:             profiler.popPush("weather");
+886:             this.advanceWeatherCycle();
+887:             profiler.pop();
+888:         }
+889: 
+890:         // Leaf start - SparklyPaper - parallel world ticking
+891:         if (org.dreeam.leaf.config.modules.async.SparklyPaperParallelWorldTicking.enabled && (++this.tickedBlocksOrFluids & 7L) != 0L) { // Execute mid-tick tasks if PWT is enabled
+892:             this.moonrise$midTickTasks();
+893:         }
+894:         // Leaf end - SparklyPaper - parallel world ticking
+895: 
+896:         int percentage = this.getGameRules().get(GameRules.PLAYERS_SLEEPING_PERCENTAGE);
+897:         if (this.purpurConfig.playersSkipNight && this.sleepStatus.areEnoughSleeping(percentage) && this.sleepStatus.areEnoughDeepSleeping(percentage, this.players)) { // Purpur - Config for skipping night
+898:             Optional<Holder<WorldClock>> defaultClock = this.dimensionType().defaultClock();
+899:             org.bukkit.event.world.ClockTimeSkipEvent event = null; // Paper - per-world time
+900:             if (this.getGameRules().get(GameRules.ADVANCE_TIME) && defaultClock.isPresent()) {
+901:                 // Paper start - per-world time
+902:                 ServerClockManager.TimerMove timerMove = this.clockManager().resolveTimerMove(defaultClock.get(), ClockTimeMarkers.WAKE_UP_FROM_SLEEP);
+903:                 if (timerMove != null) {
+904:                     event = org.bukkit.craftbukkit.event.CraftEventFactory.createTimeSkipEvent(
+905:                         this,
+906:                         defaultClock.get(),
+907:                         org.bukkit.event.world.ClockTimeSkipEvent.SkipReason.NIGHT_SKIP,
+908:                         timerMove.targetTime() - timerMove.currentTime()
+909:                     );
+910: 
+911:                     if (event.callEvent()) {
+912:                         this.clockManager().setTotalTicks(defaultClock.get(), timerMove.currentTime() + event.getSkipAmount());
+913:                     }
+914:                 }
+915:                 // Paper end - per-world time
+916:             }
+917: 
+918:             if (event == null || !event.isCancelled()) this.wakeUpAllPlayers(); // Paper - per-world time - only wake up players if time skip event is not cancelled
+919:             if (this.getGameRules().get(GameRules.ADVANCE_WEATHER) && this.isRaining()) {
+920:                 this.resetWeatherCycle();
+921:             }
+922:         }
+923: 
+924:         this.updateSkyBrightness();
+925:         if (runs) {
+926:             this.tickTime();
+927:         }
+928: 
+929:         profiler.push("tickPending");
+930:         if (!this.isDebug() && runs) {
+931:             long tick = this.getGameTime();
+932:             profiler.push("blockTicks");
+933:             this.blockTicks.tick(tick, paperConfig().environment.maxBlockTicks, this::tickBlock); // Paper - configurable max block ticks
+934:             profiler.popPush("fluidTicks");
+935:             this.fluidTicks.tick(tick, paperConfig().environment.maxFluidTicks, this::tickFluid); // Paper - configurable max fluid ticks
+936:             profiler.pop();
+937:         }
+938: 
+939:         profiler.popPush("raid");
+940:         if (runs) {
+941:             this.raids.tick(this);
+942:         }
+943: 
+944:         profiler.popPush("chunkSource");
+945:         this.getChunkSource().tick(haveTime, true);
+946:         profiler.popPush("blockEvents");
+947:         if (runs) {
+948:             this.runBlockEvents();
+949:         }
+950: 
+951:         this.handlingTick = false;
+952:         profiler.pop();
+953:         boolean isActive = !paperConfig().unsupportedSettings.disableWorldTickingWhenEmpty || this.chunkSource.hasActiveTickets(); // CraftBukkit - this prevents entity cleanup, other issues on servers with no players // Paper - restore this
+954:         if (isActive) {
+955:             this.resetEmptyTime();
+956:         }
+957: 
+958:         if (runs) {
+959:             this.emptyTime++;
+960:         }
+961: 
+962:         if (this.emptyTime < 300) {
+963:             profiler.push("entities");
+964:             if (this.dragonFight != null && runs) {
+965:                 profiler.push("dragonFight");
+966:                 this.dragonFight.tick();
+967:                 profiler.pop();
+968:             }
+969: 
+970:             if (org.dreeam.leaf.config.modules.opt.OptimizeEntityActivation.enabled) { entityActivation.activateEntities(this); } else { io.papermc.paper.entity.activation.ActivationRange.activateEntities(this); } // Paper - EAR // Leaf - optimize entity activation
+971:             boolean didDespawn = tickRateManager.runsNormally() && despawnMap.tick(this, this.entityTickList); // Leaf - optimize despawn
+972:             this.globalTemptationLookup.tick(this); // Paper - optimise temptation lookups - reset global cache prior to next entity tick // Leaf - Paper PR: Optimise temptation lookups changes
+973:             this.entityTickList
+974:                 .forEach(
+975:                     entity -> {
+976:                         // entity.activatedPriorityReset = false; // Pufferfish - DAB // Leaf - optimize entity activation
+977:                         if (!entity.isRemoved()) {
+978:                             if (!tickRateManager.isEntityFrozen(entity)) {
+979:                                 profiler.push("checkDespawn");
+980:                                 if (!didDespawn) entity.checkDespawn(); // Leaf - optimize despawn
+981:                                 profiler.pop();
+982:                                 if (true) { // Paper - rewrite chunk system
+983:                                     Entity vehicle = entity.getVehicle();
+984:                                     if (vehicle != null) {
+985:                                         if (!vehicle.isRemoved() && vehicle.hasPassenger(entity)) {
+986:                                             return;
+== tickTime
+1048:    protected void tickTime() {
+1049-        if (this.tickTime) {
+1050-            long time = this.levelData.getGameTime() + 1L;
+1051-            this.serverLevelData.setGameTime(time);
+1052-            Profiler.get().push("scheduledFunctions");
+1053-            this.scheduledEvents.tick(this.server, time); // Paper - per-level scheduledEvents
+1054-            Profiler.get().pop();
+1055-        }
+1056-    }
+1057-
+1058-    public void tickCustomSpawners(final boolean spawnEnemies) {
+1059-        for (CustomSpawner spawner : this.customSpawners) {
+1060-            spawner.tick(this, spawnEnemies);
+1061-        }
+1062-    }
+1063-
+1064-    private void wakeUpAllPlayers() {
+== tickChildren
+1884:     protected void tickChildren(final BooleanSupplier haveTime) {
+1885:         ProfilerFiller profiler = Profiler.get();
+1886:         this.getPlayerList().getPlayers().forEach(playerx -> playerx.connection.suspendFlushing());
+1887:         this.server.getScheduler().mainThreadHeartbeat(); // CraftBukkit
+1888:         // Paper start - optimise Folia entity scheduler
+1889:         ((io.papermc.paper.threadedregions.scheduler.FoliaGlobalRegionScheduler)org.bukkit.Bukkit.getGlobalRegionScheduler()).tick();
+1890:         for (io.papermc.paper.threadedregions.EntityScheduler scheduler : this.entitySchedulerTickList.getAllSchedulers()) {
+1891:             if (scheduler.isRetired()) {
+1892:                 continue;
+1893:             }
+1894: 
+1895:             scheduler.executeTick();
+1896:         }
+1897:         // Paper end - optimise Folia entity scheduler
+1898:         // Paper end - Folia scheduler API
+1899:         io.papermc.paper.adventure.providers.ClickCallbackProviderImpl.ADVENTURE_CLICK_MANAGER.handleQueue(this.tickCount); // Paper
+1900:         io.papermc.paper.adventure.providers.ClickCallbackProviderImpl.DIALOG_CLICK_MANAGER.handleQueue(this.tickCount); // Paper
+1901:         profiler.push("commandFunctions");
+1902:         this.getFunctions().tick();
+1903:         profiler.pop();
+1904:         if (this.tickRateManager.runsNormally()) {
+1905:             profiler.push("clocks");
+1906:             // Paper start - per-world time
+1907:             if (io.papermc.paper.configuration.GlobalConfiguration.get().time.affectsAllWorlds) {
+1908:                 this.clockManager.tick();
+1909:             } else {
+1910:                 for (ServerLevel level : this.getAllLevels()) {
+1911:                     level.clockManager().tick();
+1912:                 }
+1913:             }
+1914:             // Paper end - per-world time
+1915:             profiler.pop();
+1916:         }
+1917: 
+1918:         if (this.tickCount % 20 == 0) {
+1919:             profiler.push("timeSync");
+1920:             this.forceGameTimeSynchronization();
+1921:             profiler.pop();
+1922:         }
+1923: 
+1924:         // CraftBukkit start
+1925:         // Run tasks that are waiting on processing
+1926:         while (!this.processQueue.isEmpty()) {
+1927:             this.processQueue.remove().run();
+1928:         }
+1929: 
+1930:         profiler.push("levels");
+1931:         this.updateEffectiveRespawnData();
+1932: 
+1933:         this.isIteratingOverLevels = true; // Paper - Throw exception on world create while being ticked
+1934:         // Leaf start - SparklyPaper - parallel world ticking
+1935:         final boolean parallelWorldTicking = org.dreeam.leaf.config.modules.async.SparklyPaperParallelWorldTicking.enabled; // Leaf - Avoid allocating world tick queue without PWT
+1936:         final java.util.ArrayDeque<java.util.concurrent.Future<ServerLevel>> tasks = parallelWorldTicking ? new java.util.ArrayDeque<>() : null; // Leaf - Avoid allocating world tick queue without PWT
+1937:         // Leaf start - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+1938:         final Iterable<ServerLevel> levelsToTick = parallelWorldTicking && this.levels.size() > org.dreeam.leaf.config.modules.async.SparklyPaperParallelWorldTicking.threads ? this.pwt$levelsHeaviestFirst() : this.getAllLevels();
+1939:         // Leaf end - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+1940:         try {
+1941:         for (ServerLevel level : levelsToTick) { // Leaf - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+1942:             level.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
+1943:             level.hasEntityMoveEvent = io.papermc.paper.event.entity.EntityMoveEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - Add EntityMoveEvent
+1944:             level.hasRidableMoveEvent = org.purpurmc.purpur.event.entity.RidableMoveEvent.getHandlerList().getRegisteredListeners().length > 0; // Purpur - Ridables
+1945:             level.updateLagCompensationTick(); // Paper - lag compensation
+1946:             final boolean skipHopperEvents = level.paperConfig().hopper.disableMoveEvent || org.bukkit.event.inventory.InventoryMoveItemEvent.getHandlerList().getRegisteredListeners().length == 0; // Paper - Perf: Optimize Hoppers // Leaf - SparklyPaper - parallel world ticking - per world hopper flags
+1947:             net.minecraft.world.level.block.entity.HopperBlockEntity.skipHopperEvents = skipHopperEvents; // Leaf - SparklyPaper - parallel world ticking - per world hopper flags
+1948:             profiler.push(() -> level + " " + level.dimension().identifier());
+1949:             profiler.push("tick");
+1950: 
+1951:             if (parallelWorldTicking) { // Leaf - Avoid allocating world tick queue without PWT
+1952:                 serverLevelTickingSemaphore.acquire();
+1953:                 tasks.add(
+1954:                     level.tickExecutor.submit(() -> {
+1955:                         level.getChunkSource().fullChunksNonSync.setThread(); // Leaf - thread unsafe chunk map
+1956:                         level.moonrise$getChunkTaskScheduler().chunkHolderManager.chunkHoldersNoSync.setThread(); // Leaf - thread unsafe chunk map
+1957:                         ca.spottedleaf.moonrise.common.util.TickThread.ServerLevelTickThread currentThread = (ca.spottedleaf.moonrise.common.util.TickThread.ServerLevelTickThread) Thread.currentThread();
+1958:                         currentThread.currentTickingServerLevel = level;
+1959:                         currentThread.skipHopperEvents = skipHopperEvents; // Leaf - SparklyPaper - parallel world ticking - per world hopper flags
+1960:                         try {
+1961:                             tickLevel(level, haveTime); // Leaf - SparklyPaper - parallel world ticking - move level ticking logic out for branch convergence
+1962:                         } finally {
+1963:                             serverLevelTickingSemaphore.release();
+1964:                         }
+1965:                     }, level)
+1966:                 );
+1967:             } else {
+1968:                 tickLevel(level, haveTime);
+1969:             }
+1970: 
+1971:             profiler.pop();
+1972:             profiler.pop();
+1973:         }
+1974:             while (tasks != null && !tasks.isEmpty()) { // Leaf - Avoid allocating world tick queue without PWT
+1975:                 final ServerLevel serverLevel = tasks.poll().get(); // Leaf - thread unsafe chunk map
+1976:                 serverLevel.getChunkSource().fullChunksNonSync.setThread(); // Leaf - thread unsafe chunk map
+1977:                 serverLevel.moonrise$getChunkTaskScheduler().chunkHolderManager.chunkHoldersNoSync.setThread(); // Leaf - thread unsafe chunk map
+1978:             }
+1979:         } catch (java.lang.InterruptedException | java.util.concurrent.ExecutionException e) {
+1980:             throw new RuntimeException(e); // Propagate exception
+1981:         }
+1982:         // Leaf end - SparklyPaper - parallel world ticking
+1983:         this.pwt$submitOrder.clear(); // Leaf - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+1984:         this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
+1985: 
+1986:         if (org.dreeam.leaf.config.modules.async.MultithreadedTracker.enabled) { for (ServerLevel world : getAllLevels()) { world.leaf$asyncTracker.onTickEnd(); } } // Leaf - Multithreaded tracker
+1987: 
+1988:         profiler.popPush("connection");
+1989:         this.tickConnection();
+1990:         profiler.popPush("players");
+1991:         this.playerList.tick();
+1992:         profiler.popPush("debugSubscribers");
+1993:         if (!org.dreeam.leaf.util.LeafConstants.DISABLE_VANILLA_DEBUG_FEATURE) this.debugSubscribers.tick(); // Leaf - Reduce debug subscribers overhead
+1994:         if (this.tickRateManager.runsNormally()) {
+1995:             profiler.popPush("gameTests");
+1996:             GameTestTicker.SINGLETON.tick();
+1997:         }
+1998: 
+1999:         profiler.popPush("server gui refresh");
+2000: 
+2001:         org.dreeam.leaf.protocol.Protocols.tickServer(this); // Leaf - Protocol core
+2002: 
+2003:         for (Runnable tickable : this.tickables) {
+2004:             tickable.run();
+2005:         }
+2006: 
+2007:         profiler.popPush("send chunks");
+2008: 
+2009:         for (ServerPlayer player : this.playerList.getPlayers()) {
+2010:             player.connection.chunkSender.sendNextChunks(player);
+2011:             player.connection.resumeFlushing();
+2012:         }
+2013: 
+2014:         profiler.pop();
+== TimerQueue.tick
+51:    public void tick(final T context, final long currentTick) {
+52-        while (true) {
+53-            TimerQueue.Event<T> event = this.queue.peek();
+54-            if (event == null || event.triggerTime > currentTick) {
+55-                return;
+56-            }
+57-
+58-            this.queue.remove();
+59-            this.events.remove(event.id, currentTick);
+60-            this.setDirty();
+61-            event.callback.handle(context, this, currentTick);
+62-        }
+63-    }
+64-
+65-    public void schedule(final String id, final long time, final TimerCallback<T> callback) {
+66-        if (!this.events.contains(id, time)) {
+67-            this.sequentialId = this.sequentialId.plus(UnsignedLong.ONE);
+68-            TimerQueue.Event<T> newEvent = new TimerQueue.Event<>(time, this.sequentialId, id, callback);
+69-            this.events.put(id, time, newEvent);
+70-            this.queue.add(newEvent);
+71-            this.setDirty();
+72-        }
+73-    }
+== git
+9991dd9 allow non-ascii character in unquoted string of command argument
+a958fd1 Use hit location for piercing arrow sorting order
+0d2b6bb Fix MC-157589
+bc8c6f9 propagate block destruction cancellation
+c42f16d GUI theme
