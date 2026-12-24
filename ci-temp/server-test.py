@@ -52,6 +52,18 @@ if res["started"]:
     # phase 2: cross-dimension scheduled function
     cmd("schedule function pwttest:cross 1t"); time.sleep(12)
     res["cross_runs"] = score("#cross")
+    # phase 3: each command from the reports in its own scheduled function
+    cmd("execute in minecraft:the_nether run setblock 100 80 100 minecraft:stone")
+    cmd('execute in minecraft:the_nether positioned 100 90 100 run summon minecraft:armor_stand ~ ~ ~ {Tags:["pwt2"],NoGravity:1b}')
+    time.sleep(1)
+    for n in ("summon", "fill", "kill"): cmd(f"schedule function pwttest:one_{n} 1t")
+    time.sleep(2)
+    for n in ("summon", "fill", "kill"): res[f"{n}_ok"] = score("#" + n)
+    # phase 4: tick freeze must still stop game time and scheduled functions
+    cmd("tick freeze"); time.sleep(1)
+    a, ga = score("#loop"), gametime(); time.sleep(3); b, gb = score("#loop"), gametime()
+    res["frozen_loop_delta"], res["frozen_gametime_delta"] = b - a, gb - ga
+    cmd("tick unfreeze"); time.sleep(1)
     res["alive_before_stop"] = p.poll() is None
     cmd("stop")
 try: res["exit"] = p.wait(60)
