@@ -33,6 +33,9 @@ jobs:
         run: |
           git config --global user.email "no-reply@github.com"
           git config --global user.name "Github Actions"
+      - name: Use the regenerated patch files
+        if: matrix.variant == 'fixed'
+        run: git apply --index ci-temp/patches.diff
       - name: Apply patches
         run: ./gradlew applyAllPatches --stacktrace --no-daemon
       - name: Run

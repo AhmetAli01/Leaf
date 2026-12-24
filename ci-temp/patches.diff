@@ -1,0 +1,182 @@
+diff --git a/leaf-server/minecraft-patches/features/0174-SparklyPaper-Parallel-world-ticking.patch b/leaf-server/minecraft-patches/features/0174-SparklyPaper-Parallel-world-ticking.patch
+index c1d6fd2b..0d3bebe0 100644
+--- a/leaf-server/minecraft-patches/features/0174-SparklyPaper-Parallel-world-ticking.patch
++++ b/leaf-server/minecraft-patches/features/0174-SparklyPaper-Parallel-world-ticking.patch
+@@ -181,7 +181,7 @@ index ca046e44445c68f430ac1936b1f6312386cd5569..a518b7f52b93fecf034d7695a766b75a
+                  // Paper end
+                  // CraftBukkit start
+ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+-index 2bc752fda9604fb1b54578a411c6858267bb1028..c6cb9b11bd7cb091f33bfaeab5fede639b2fbec3 100644
++index 2bc752fda9604fb1b54578a411c6858267bb1028..8159c96b62c858793ba78c0fc52318f89c03f0ee 100644
+ --- a/net/minecraft/server/MinecraftServer.java
+ +++ b/net/minecraft/server/MinecraftServer.java
+ @@ -337,6 +337,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+@@ -274,7 +274,7 @@ index 2bc752fda9604fb1b54578a411c6858267bb1028..c6cb9b11bd7cb091f33bfaeab5fede63
+      protected void tickChildren(final BooleanSupplier haveTime) {
+          ProfilerFiller profiler = Profiler.get();
+          this.getPlayerList().getPlayers().forEach(playerx -> playerx.connection.suspendFlushing());
+-@@ -1880,27 +1924,52 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -1880,27 +1924,60 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+          this.updateEffectiveRespawnData();
+  
+          this.isIteratingOverLevels = true; // Paper - Throw exception on world create while being ticked
+@@ -285,6 +285,14 @@ index 2bc752fda9604fb1b54578a411c6858267bb1028..c6cb9b11bd7cb091f33bfaeab5fede63
+ +        // Leaf start - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+ +        final Iterable<ServerLevel> levelsToTick = parallelWorldTicking && this.levels.size() > org.dreeam.leaf.config.modules.async.SparklyPaperParallelWorldTicking.threads ? this.pwt$levelsHeaviestFirst() : this.getAllLevels();
+ +        // Leaf end - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+++        // Leaf start - SparklyPaper - parallel world ticking - Run scheduled functions on the main thread
+++        // Scheduled functions can access any world, so they have to run before the worlds start ticking in parallel
+++        if (parallelWorldTicking && this.tickRateManager.runsNormally()) {
+++            for (final ServerLevel level : this.getAllLevels()) {
+++                level.tickTime();
+++            }
+++        }
+++        // Leaf end - SparklyPaper - parallel world ticking - Run scheduled functions on the main thread
+ +        try {
+ +        for (ServerLevel level : levelsToTick) { // Leaf - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+              level.hasPhysicsEvent = org.bukkit.event.block.BlockPhysicsEvent.getHandlerList().getRegisteredListeners().length > 0; // Paper - BlockPhysicsEvent
+@@ -336,7 +344,7 @@ index 2bc752fda9604fb1b54578a411c6858267bb1028..c6cb9b11bd7cb091f33bfaeab5fede63
+          this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
+  
+          profiler.popPush("connection");
+-@@ -1991,6 +2060,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -1991,6 +2068,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+          Map<ResourceKey<Level>, ServerLevel> oldLevels = this.levels;
+          Map<ResourceKey<Level>, ServerLevel> newLevels = Maps.newLinkedHashMap(oldLevels);
+          newLevels.remove(level.dimension());
+@@ -443,7 +451,7 @@ index e543b992e18c9eb12dd2032aacbf30dcb9dcf412..598e382d5f6c4a243c4e7eff2e06838c
+                  continue;
+              }
+ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+-index 6add2c6f4328305f5263fc667bc1a377c9d710bc..154cf98ceff4fc54ee37d54319e522c2a637dd04 100644
++index 6add2c6f4328305f5263fc667bc1a377c9d710bc..ff058ac7ab30d2a41faa0de58db13763b8d19183 100644
+ --- a/net/minecraft/server/level/ServerLevel.java
+ +++ b/net/minecraft/server/level/ServerLevel.java
+ @@ -197,7 +197,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+@@ -500,6 +508,15 @@ index 6add2c6f4328305f5263fc667bc1a377c9d710bc..154cf98ceff4fc54ee37d54319e522c2
+          int percentage = this.getGameRules().get(GameRules.PLAYERS_SLEEPING_PERCENTAGE);
+          if (this.purpurConfig.playersSkipNight && this.sleepStatus.areEnoughSleeping(percentage) && this.sleepStatus.areEnoughDeepSleeping(percentage, this.players)) { // Purpur - Config for skipping night
+              Optional<Holder<WorldClock>> defaultClock = this.dimensionType().defaultClock();
++@@ -865,7 +882,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
++         }
++ 
++         this.updateSkyBrightness();
++-        if (runs) {
+++        if (runs && !org.dreeam.leaf.config.modules.async.SparklyPaperParallelWorldTicking.enabled) { // Leaf - SparklyPaper - parallel world ticking - Run scheduled functions on the main thread
++             this.tickTime();
++         }
++ 
+ @@ -943,6 +960,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+                                          entity.discard(org.bukkit.event.entity.EntityRemoveEvent.Cause.DISCARD);
+                                          // Paper end - Prevent block entity and entity crashes
+@@ -508,6 +525,15 @@ index 6add2c6f4328305f5263fc667bc1a377c9d710bc..154cf98ceff4fc54ee37d54319e522c2
+                                      this.moonrise$midTickTasks(); // Paper - rewrite chunk system
+                                      // Gale end - Airplane - remove lambda from ticking guard - copied from guardEntityTick
+                                      profiler.pop();
++@@ -983,7 +1001,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
++         // Paper end - rewrite chunk system
++     }
++ 
++-    protected void tickTime() {
+++    public void tickTime() { // Leaf - SparklyPaper - parallel world ticking - Run scheduled functions on the main thread - protected -> public
++         if (this.tickTime) {
++             long time = this.levelData.getGameTime() + 1L;
++             this.serverLevelData.setGameTime(time);
+ @@ -1451,7 +1469,10 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+              fluidState.tick(this, pos, blockState);
+          }
+diff --git a/leaf-server/minecraft-patches/features/0194-Protocol-Core.patch b/leaf-server/minecraft-patches/features/0194-Protocol-Core.patch
+index 4ba69a4d..fc7c40e5 100644
+--- a/leaf-server/minecraft-patches/features/0194-Protocol-Core.patch
++++ b/leaf-server/minecraft-patches/features/0194-Protocol-Core.patch
+@@ -22,10 +22,10 @@ index 08e253662a2c183c0ab53a51cc07485cff33bf2c..cc004fb5f990a0426f307ed09b453d72
+              }
+  
+ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+-index 944d66dbd9b1fd8d98566deb8096e48aef895d0f..334cac4f808e95d20c54d04a126089c45f15f0e5 100644
++index a6a23f57306d47e58a727ed1d4e0092801c4b954..fad0ce9d856c39458228f2119512b32f5e7e5aba 100644
+ --- a/net/minecraft/server/MinecraftServer.java
+ +++ b/net/minecraft/server/MinecraftServer.java
+-@@ -1992,6 +1992,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -2000,6 +2000,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+  
+          profiler.popPush("server gui refresh");
+  
+diff --git a/leaf-server/minecraft-patches/features/0234-thread-unsafe-chunk-map.patch b/leaf-server/minecraft-patches/features/0234-thread-unsafe-chunk-map.patch
+index 07b32391..1d6d0603 100644
+--- a/leaf-server/minecraft-patches/features/0234-thread-unsafe-chunk-map.patch
++++ b/leaf-server/minecraft-patches/features/0234-thread-unsafe-chunk-map.patch
+@@ -81,10 +81,10 @@ index f6491da4948060d587e208888a2ce1d8116a5c96..bcc9d940586c80602c61dfa421073df5
+  
+      // note: never call while inside the chunk system, this will absolutely break everything
+ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+-index d9065b1036718748e8649d3fe818493cdf4f57ed..2da359a5f41f087fc5d601cb58aeed17eeee6c01 100644
++index 645cb70c62b274fdd28244a4d9debe2857da35d8..b806fbfa2740e7ae50dc4948110cae6c9e3633bf 100644
+ --- a/net/minecraft/server/MinecraftServer.java
+ +++ b/net/minecraft/server/MinecraftServer.java
+-@@ -1952,6 +1952,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -1960,6 +1960,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+                  serverLevelTickingSemaphore.acquire();
+                  tasks.add(
+                      level.tickExecutor.submit(() -> {
+@@ -93,7 +93,7 @@ index d9065b1036718748e8649d3fe818493cdf4f57ed..2da359a5f41f087fc5d601cb58aeed17
+                          ca.spottedleaf.moonrise.common.util.TickThread.ServerLevelTickThread currentThread = (ca.spottedleaf.moonrise.common.util.TickThread.ServerLevelTickThread) Thread.currentThread();
+                          currentThread.currentTickingServerLevel = level;
+                          currentThread.skipHopperEvents = skipHopperEvents; // Leaf - SparklyPaper - parallel world ticking - per world hopper flags
+-@@ -1969,8 +1971,10 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -1977,8 +1979,10 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+              profiler.pop();
+              profiler.pop();
+          }
+diff --git a/leaf-server/minecraft-patches/features/0254-Multithreaded-Tracker.patch b/leaf-server/minecraft-patches/features/0254-Multithreaded-Tracker.patch
+index f070a3c1..e4203a31 100644
+--- a/leaf-server/minecraft-patches/features/0254-Multithreaded-Tracker.patch
++++ b/leaf-server/minecraft-patches/features/0254-Multithreaded-Tracker.patch
+@@ -152,10 +152,10 @@ index f943a67365d04b72002e88386d7a8d2291b4d48e..320690a1eb291e258ba6225e3a2a0f32
+          return ObjectSets.unmodifiable(chunks);
+      }
+ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+-index 2da359a5f41f087fc5d601cb58aeed17eeee6c01..71d15b4313c58d7a2991dbfcb6ae562890bed20b 100644
++index b806fbfa2740e7ae50dc4948110cae6c9e3633bf..f86fb3bc3a40515b56a341186064137cb93b2425 100644
+ --- a/net/minecraft/server/MinecraftServer.java
+ +++ b/net/minecraft/server/MinecraftServer.java
+-@@ -1983,6 +1983,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -1991,6 +1991,8 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+          this.pwt$submitOrder.clear(); // Leaf - SparklyPaper - parallel world ticking - Submit heaviest worlds first when worlds exceed PWT threads
+          this.isIteratingOverLevels = false; // Paper - Throw exception on world create while being ticked
+  
+@@ -164,7 +164,7 @@ index 2da359a5f41f087fc5d601cb58aeed17eeee6c01..71d15b4313c58d7a2991dbfcb6ae5628
+          profiler.popPush("connection");
+          this.tickConnection();
+          profiler.popPush("players");
+-@@ -2074,6 +2076,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -2082,6 +2084,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+          Map<ResourceKey<Level>, ServerLevel> newLevels = Maps.newLinkedHashMap(oldLevels);
+          newLevels.remove(level.dimension());
+          if (org.dreeam.leaf.config.modules.async.SparklyPaperParallelWorldTicking.enabled) level.tickExecutor.shutdown(); // Leaf - SparklyPaper - parallel world ticking (We remove it in here instead of ServerLevel.close() because ServerLevel.close() is never called!)
+@@ -997,7 +997,7 @@ index 2803a89fcaefdb8bc081a9f23cab49d14e93e4b7..9d3357749b3b248bbfc42aeaca9e9cd3
+          void sendToTrackingPlayers(Packet<? super ClientGamePacketListener> packet);
+  
+ diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+-index 6467003b45888b70b4a3a7ad914d158fa9e5b748..b429918c596089cb1491b7a69d21e91a4bece613 100644
++index 003db7eafd87018d00fd14976fcbfd03dbb3429e..bdff57f668460e89698a712f550a19b82b647bba 100644
+ --- a/net/minecraft/server/level/ServerLevel.java
+ +++ b/net/minecraft/server/level/ServerLevel.java
+ @@ -243,6 +243,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+diff --git a/leaf-server/minecraft-patches/features/0284-Reduce-debug-subscribers-overhead.patch b/leaf-server/minecraft-patches/features/0284-Reduce-debug-subscribers-overhead.patch
+index ef7eea3b..5cfdd4d2 100644
+--- a/leaf-server/minecraft-patches/features/0284-Reduce-debug-subscribers-overhead.patch
++++ b/leaf-server/minecraft-patches/features/0284-Reduce-debug-subscribers-overhead.patch
+@@ -5,10 +5,10 @@ Subject: [PATCH] Reduce debug subscribers overhead
+ 
+ 
+ diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+-index 71d15b4313c58d7a2991dbfcb6ae562890bed20b..c540ef1ac6173e3fb39bcfcf045dca75fac0b045 100644
++index f86fb3bc3a40515b56a341186064137cb93b2425..0b654fe59c1ce01e6ef294740c63b2c91b5e49a3 100644
+ --- a/net/minecraft/server/MinecraftServer.java
+ +++ b/net/minecraft/server/MinecraftServer.java
+-@@ -1990,7 +1990,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
++@@ -1998,7 +1998,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+          profiler.popPush("players");
+          this.playerList.tick();
+          profiler.popPush("debugSubscribers");

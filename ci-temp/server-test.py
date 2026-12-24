@@ -12,7 +12,11 @@ work = out / "server"; work.mkdir(parents=True)
     f"config-version: '3.0'\nasync:\n  parallel-world-ticking:\n    enabled: {pwt}\n    threads: 4\n")
 shutil.copytree(here / "pack", work / "world/datapacks/pwttest")
 log = open(out / "console.txt", "w")
-p = subprocess.Popen(["java", "-Xmx3G", "--add-modules=jdk.incubator.vector", "-jar", str(jar), "nogui"], cwd=work,
+CMD = ["java", "-Xmx3G", "--add-modules=jdk.incubator.vector", "-jar", str(jar), "nogui"]
+# The first start only writes config/leaf-loader.yml and exits.
+subprocess.run(CMD, cwd=work, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+if (work / "config/leaf-loader.yml").exists(): log.write((work / "config/leaf-loader.yml").read_text() + "\n---- second start\n"); log.flush()
+p = subprocess.Popen(CMD, cwd=work,
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
 lines, q = [], queue.Queue()
 def rd():
