@@ -1,0 +1,15 @@
+pwt: true
+started: True
+loop_delta: 202
+gametime_delta: 202
+cross_runs: 12
+summon_ok: 1
+fill_ok: 0
+kill_ok: 1
+frozen_loop_delta: 0
+frozen_gametime_delta: 0
+alive_before_stop: True
+exit: 0
+thread_check_failures: 0
+failed_function_logs: 0
+crash_reports: 0

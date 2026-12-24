@@ -1,0 +1,3 @@
+leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java:926:            this.tickTime();
+leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java:1048:    public void tickTime() { // Leaf - SparklyPaper - parallel world ticking - Run scheduled functions on the main thread - protected -> public
+leaf-server/src/minecraft/java/net/minecraft/server/MinecraftServer.java:1944:                level.tickTime();
