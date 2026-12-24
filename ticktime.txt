@@ -1,0 +1,2 @@
+leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java:926:            this.tickTime();
+leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java:1048:    protected void tickTime() {
