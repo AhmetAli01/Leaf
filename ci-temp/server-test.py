@@ -1,0 +1,61 @@
+"""Usage: server-test.py JAR OUTDIR PWT(true|false) PORT. Drives a real server over stdin."""
+import pathlib, queue, re, shutil, subprocess, sys, threading, time
+jar, out, pwt, port = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3], sys.argv[4]
+here = pathlib.Path(__file__).resolve().parent
+work = out / "server"; work.mkdir(parents=True)
+(work / "eula.txt").write_text("eula=true\n")
+(work / "server.properties").write_text(
+    f"server-port={port}\nonline-mode=false\npause-when-empty-seconds=-1\nlevel-type=minecraft\\:flat\n"
+    "view-distance=4\nsimulation-distance=4\nmax-tick-time=60000\nlevel-name=world\nserver-ip=127.0.0.1\n")
+(work / "config").mkdir()
+(work / "config/leaf-global.yml").write_text(
+    f"config-version: '3.0'\nasync:\n  parallel-world-ticking:\n    enabled: {pwt}\n    threads: 4\n")
+shutil.copytree(here / "pack", work / "world/datapacks/pwttest")
+log = open(out / "console.txt", "w")
+p = subprocess.Popen(["java", "-Xmx3G", "--add-modules=jdk.incubator.vector", "-jar", str(jar), "nogui"], cwd=work,
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+lines, q = [], queue.Queue()
+def rd():
+    for l in p.stdout:
+        lines.append(l); log.write(l); log.flush(); q.put(l)
+threading.Thread(target=rd, daemon=True).start()
+def wait(rx, t):
+    end = time.time() + t
+    while time.time() < end:
+        try: l = q.get(timeout=1)
+        except queue.Empty:
+            if p.poll() is not None: return None
+            continue
+        m = re.search(rx, l)
+        if m: return m
+    return None
+def cmd(c):
+    if p.poll() is None:
+        log.write(f">>> {c}\n"); p.stdin.write(c + "\n"); p.stdin.flush()
+def score(n):
+    cmd(f"scoreboard players get {n} pwt"); m = wait(re.escape(n) + r" has (-?\d+)", 20); return int(m[1]) if m else None
+def gametime():
+    cmd("time query gametime"); m = wait(r"time query gametime.*|(?:game ?time|The time) .*?(\d+)", 20)
+    return int(re.findall(r"\d+", m[0])[-1]) if m else None
+res = {"pwt": pwt}
+res["started"] = bool(wait(r"Done \(", 240))
+if res["started"]:
+    time.sleep(3)
+    # phase 1: self-rescheduling 1t function must run exactly once per tick
+    cmd("schedule function pwttest:loop 1t"); time.sleep(2)
+    a, ga = score("#loop"), gametime(); time.sleep(10); b, gb = score("#loop"), gametime()
+    res["loop_delta"], res["gametime_delta"] = (b - a if None not in (a, b) else None), (gb - ga if None not in (ga, gb) else None)
+    # phase 2: cross-dimension scheduled function
+    cmd("schedule function pwttest:cross 1t"); time.sleep(12)
+    res["cross_runs"] = score("#cross")
+    res["alive_before_stop"] = p.poll() is None
+    cmd("stop")
+try: res["exit"] = p.wait(60)
+except subprocess.TimeoutExpired: p.kill(); res["exit"] = "killed after 60s"
+txt = "".join(lines)
+res["thread_check_failures"] = len(re.findall(r"Thread failed main thread check", txt))
+res["failed_function_logs"] = len(re.findall(r"Failed to execute function", txt))
+res["crash_reports"] = len(list(work.glob("crash-reports/*")))
+summary = "\n".join(f"{k}: {v}" for k, v in res.items())
+(out / "summary.txt").write_text(summary + "\n"); print(summary)
+shutil.rmtree(work)

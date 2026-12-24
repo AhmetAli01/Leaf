@@ -7,7 +7,13 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [ base, fixed ]
+    env:
+      VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,7 +27,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-citemp-${{ github.run_id }}
+          key: gradle-citemp-${{ matrix.variant }}-${{ github.run_id }}
           restore-keys: gradle-citemp-
       - name: Configure Git
         run: |
@@ -30,7 +36,7 @@ jobs:
       - name: Apply patches
         run: ./gradlew applyAllPatches --stacktrace --no-daemon
       - name: Run
-        run: bash ci-temp/run.sh
+        run: bash ci-temp/run.sh ${{ matrix.variant }}
       - name: Publish results
         if: always()
         run: bash ci-temp/publish.sh

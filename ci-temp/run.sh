@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
+# run.sh base|fixed|asis
 set -euo pipefail
-mkdir -p ci-out
-SL=leaf-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java
-MS=leaf-server/src/minecraft/java/net/minecraft/server/MinecraftServer.java
-{
-  echo "== tickTime callers"; grep -rn "tickTime()" leaf-server/src/minecraft/java --include=*.java || true
-  echo "== ServerLevel.tick"; awk '/public void tick\(final BooleanSupplier haveTime\)/{p=1} p{print NR": "$0; if(++n>110) exit}' "$SL"
-  echo "== tickTime"; grep -n -A16 "void tickTime()" "$SL"
-  echo "== tickChildren"; awk '/protected void tickChildren/{p=1} p{print NR": "$0; if(++n>130) exit}' "$MS"
-  echo "== TimerQueue.tick"; grep -n -A22 "public void tick" leaf-server/src/minecraft/java/net/minecraft/world/level/timers/TimerQueue.java
-  echo "== git"; git -C leaf-server/src/minecraft/java log --oneline | head -5; git -C leaf-server/src/minecraft/java status --short | head
-} > ci-out/explore.txt 2>&1
-./gradlew tasks --all --no-daemon --no-configuration-cache > ci-out/tasks.txt 2>&1 || true
+V=$1; mkdir -p ci-out; MC=leaf-server/src/minecraft/java
+if [ "$V" = fixed ]; then
+  python3 ci-temp/apply-fix.py "$MC"
+  H=$(git -C "$MC" log --format='%H %s' file..HEAD | awk '/SparklyPaper: Parallel world ticking$/{print $1}')
+  git -C "$MC" add net/minecraft/server/level/ServerLevel.java net/minecraft/server/MinecraftServer.java
+  git -C "$MC" commit -q --fixup "$H"
+  git -C "$MC" -c sequence.editor=: rebase -q -i --autosquash file
+  ./gradlew rebuildMinecraftFeaturePatches --stacktrace --no-daemon 2>&1 | tail -30
+  git diff HEAD --stat -- leaf-server > ci-out/patch-stat.txt
+  git diff HEAD --binary -- leaf-server/minecraft-patches > ci-out/patches.diff
+fi
+./gradlew createLeafclipJar --stacktrace --no-daemon 2>&1 | tee ci-out/build.log | tail -5
+sed -i -n '/error:\|BUILD\|FAILED/p' ci-out/build.log
+JAR=$(ls leaf-server/build/libs/leaf-leafclip-*.jar | head -1)
+python3 ci-temp/server-test.py "$JAR" ci-out/pwt-on true 25571 & A=$!
+python3 ci-temp/server-test.py "$JAR" ci-out/pwt-off false 25572 & B=$!
+wait $A; wait $B
